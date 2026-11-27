@@ -99,6 +99,7 @@ button:disabled{opacity:.6}
     <p id="hi_sub">Bachon ke phone yahan hain</p>
     <div class="tabs">
       <button id="t_dev" class="on">Bachay</button>
+      <button id="t_cam">Camera</button>
       <button id="t_set">Settings</button>
       <button id="t_snap">Snapshots</button>
       <button id="t_alert">Alerts</button>
@@ -107,6 +108,32 @@ button:disabled{opacity:.6}
     <div id="p_dev">
       <div id="devices"></div>
       <div id="dev_err" class="err"></div>
+
+    <div id="p_cam" hidden>
+      <div class="card">
+        <h2>Live Camera</h2>
+        <div class="meta">Choose a child to see live camera</div>
+        <select id="cam_device" style="width:100%;padding:12px 16px;border:0;border-radius:18px;background:var(--chat);color:var(--text);font:inherit;margin:12px 0;">
+          <option value="">Select child...</option>
+        </select>
+        <div id="cam_controls" hidden style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="btn_photo">Photo lo</button>
+          <button id="btn_video" onclick="toggleLive()">Live video</button>
+          <button id="btn_mic" onclick="toggleMic()">Awaaz suno</button>
+          <button id="btn_face">Camera: Peeche</button>
+          <button id="btn_stop" onclick="stopCam()">Band karo</button>
+        </div>
+        <div id="cam_video" style="margin-top:12px;background:#000;border-radius:12px;overflow:hidden;display:none;">
+          <video id="video_elem" style="width:100%;height:auto;" autoplay muted playsinline></video>
+        </div>
+        <div id="cam_photo" style="margin-top:12px;">
+          <img id="photo_elem" style="width:100%;border-radius:12px;display:none;">
+        </div>
+        <div id="cam_status" class="meta" style="margin-top:12px;">Offline</div>
+        <div id="cam_err" class="err"></div>
+      </div>
+    </div>
+
     </div>
 
     <div id="p_set" hidden>
@@ -177,6 +204,8 @@ function show(id){ ['setup','login','main'].forEach(s => $(s).hidden = (s !== id
 function init(conf){
   if(!firebase.apps.length){
     firebase.initializeApp({ apiKey: conf.apiKey, projectId: conf.projectId, authDomain: conf.projectId + '.firebaseapp.com' });
+    // Camera Firebase alag project mein (HomeCam)
+    firebase.initializeApp(camConf, 'camera');
   }
   auth = firebase.auth(); db = firebase.firestore();
   auth.onAuthStateChanged(u => { if(u){ show('main'); startMain(); } else { stopMain(); show('login'); } });
@@ -191,9 +220,9 @@ $('l_go').onclick = async () => {
 $('logout').onclick = () => auth.signOut();
 
 /* ---------- tabs ---------- */
-const SUBS = { dev: 'Bachon ke phone yahan hain', set: 'Settings apne hisaab se badlo', snap: 'Bache ki flagged chats yahan hain', alert: 'Anjaan number se call/SMS/chat' };
+const SUBS = { dev: 'Bachon ke phone yahan hain', cam: 'Live camera dekhen', set: 'Settings apne hisaab se badlo', snap: 'Bache ki flagged chats yahan hain', alert: 'Anjaan number se call/SMS/chat' };
 function tab(which){
-  $('p_dev').hidden = which !== 'dev'; $('p_set').hidden = which !== 'set'; $('p_snap').hidden = which !== 'snap'; $('p_alert').hidden = which !== 'alert';
+  $('p_dev').hidden = which !== 'dev'; $('p_cam').hidden = which !== 'cam'; $('p_set').hidden = which !== 'set'; $('p_snap').hidden = which !== 'snap'; $('p_alert').hidden = which !== 'alert';
   $('t_dev').className = which === 'dev' ? 'on' : '';
   $('t_set').className = which === 'set' ? 'on' : '';
   $('t_snap').className = which === 'snap' ? 'on' : '';
@@ -282,7 +311,7 @@ function renderDevices(qs){
     head.appendChild(mk('div', 'av', (name || '?').trim().charAt(0).toUpperCase()));
     const ht = mk('div', 'ht');
     ht.appendChild(mk('div', 'st', name));
-    ht.appendChild(mk('div', 'meta', (d.model || '') + ' · ' + timeAgo(d.phoneSeen || d.lastSeen)));
+    ht.appendChild(mk('div', 'meta', (d.model || '') + ' · ' + timeAgo(d.lastSeen)));
     head.appendChild(ht);
     const rename = mk('button', 'alt sm', 'Naam badlo');
     rename.onclick = async (ev) => {
@@ -293,29 +322,28 @@ function renderDevices(qs){
     head.appendChild(rename);
     card.appendChild(head);
 
-    const guardOn = d.a11y === true && d.lastSeen && (Date.now() - Number(d.lastSeen)) < 90000;
-    const phoneSeenAt = d.phoneSeen || d.lastSeen;
-    const phoneOn = phoneSeenAt && (Date.now() - Number(phoneSeenAt)) < 90000;
+    // Asal capture-service health: sirf GuardService khud guardSeen likhta hai,
+    // isliye ye lastSeen (jo app khulte hi refresh ho jata hai) se zyada bharosemand hai.
+    const guardOk = d.guardSeen && (Date.now() - Number(d.guardSeen)) < 150000; // 2.5 min grace
+    const guardBadge = mk('div', 'meta', guardOk ? '🛡️ Monitoring: ON' : '⚠️ Monitoring: BAND HAI! (us phone par Accessibility dubara ON karo)');
+    guardBadge.style.marginTop = '4px';
+    guardBadge.style.fontWeight = 'bold';
+    guardBadge.style.color = guardOk ? '#2e7d32' : '#c62828';
+    card.appendChild(guardBadge);
+
+    const online = guardOk;
     let apps = {};
     try { apps = JSON.parse(d.todayJson || '{}'); } catch(e){ apps = {}; }
     const totalMin = Object.values(apps).reduce((s, a) => s + (a.min || 0), 0);
     const usage = mk('div', 'meta', '');
     usage.style.marginTop = '10px';
-    if(guardOn && d.currentApp){
+    if(online && d.currentApp){
       const mins = d.currentSince ? Math.max(0, Math.round((Date.now() - Number(d.currentSince)) / 60000)) : 0;
       usage.appendChild(document.createTextNode('🟢 Abhi: ' + d.currentApp + (mins ? ' · ' + mins + ' min se' : '')));
-    } else if(phoneOn){
-      usage.appendChild(document.createTextNode('🔴 Phone on hai, par message service band hai'));
-      usage.style.color = 'var(--danger)';
     } else {
       usage.appendChild(document.createTextNode('⚪ Abhi offline'));
     }
     card.appendChild(usage);
-    if(!guardOn && (d.lastCrash || d.guardLog)){
-      const dbg = mk('div', 'meta', (d.lastCrash ? 'CRASH: ' + d.lastCrash + '\n\n' : '') + (d.guardLog ? 'LOG:\n' + d.guardLog : ''));
-      dbg.style.cssText = 'white-space:pre-wrap;font-size:11px;margin-top:6px;word-break:break-word;color:var(--danger)';
-      card.appendChild(dbg);
-    }
 
     const row2 = mk('div', 'meta');
     row2.appendChild(document.createTextNode('Aaj: ' + Math.round(totalMin) + ' min total'));
@@ -439,7 +467,13 @@ function renderAlerts(qs){
     ht.appendChild(mk('div', 'meta', devName + (a.time ? ' · ' + new Date(Number(a.time)).toLocaleString([], {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'}) : '')));
     head.appendChild(ht);
     card.appendChild(head);
-    if(a.detail) card.appendChild(mk('div', 'meta', a.detail));
+    if(a.detail){
+      if(a.detail.includes('\n')){
+        const pre = mk('pre'); pre.style.marginTop = '10px';
+        a.detail.split('\n').forEach(line => { if(line) pre.appendChild(mk('span', '', line + '\n')); });
+        card.appendChild(pre);
+      } else card.appendChild(mk('div', 'meta', a.detail));
+    }
     const del = mk('button', 'alt sm', 'Delete');
     del.style.marginTop = '10px';
     del.onclick = async () => { if(confirm('Ye alert delete karna hai?')){ try { await doc.ref.delete(); } catch(e){ alert(e.message); } } };
@@ -463,13 +497,8 @@ function watchSnapshots(){
 function startMain(){
   loadCfg();
   if(unsubDev) unsubDev();
-  unsubDev = db.collection('devices')
-    .onSnapshot(qs => {
-      const docs = [];
-      qs.forEach(x => docs.push(x));
-      docs.sort((a, b) => Number(b.data().phoneSeen || b.data().lastSeen || 0) - Number(a.data().phoneSeen || a.data().lastSeen || 0));
-      renderDevices({ empty: docs.length === 0, forEach: f => docs.forEach(f) });
-    }, e => { $('dev_err').textContent = e.message; });
+  unsubDev = db.collection('devices').orderBy('lastSeen', 'desc')
+    .onSnapshot(renderDevices, e => { $('dev_err').textContent = e.message; });
   watchSnapshots();
   watchAlerts();
 }
@@ -480,7 +509,11 @@ function stopMain(){
 }
 
 /* ---------- start ---------- */
+// ChildGuard monitoring Firebase
 const conf = { projectId: "childguard-36e56", apiKey: "AIzaSyBRq7Co9B1fpWOXS-nq9jp-bak34ke9R-w" };
+
+// HomeCam camera Firebase (separate)
+const camConf = { projectId: "cctv-35395", apiKey: "AIzaSyCpGIpxbReosnWh8oBV6wwXeZzd0kdHq04", databaseURL: "https://cctv-35395-default-rtdb.firebaseio.com" };
 if(conf && conf.apiKey && conf.projectId){ try { init(conf); } catch(e){ show('setup'); $('s_err').textContent = e.message; } }
 else show('setup');
 </script>
