@@ -99,7 +99,6 @@ button:disabled{opacity:.6}
     <p id="hi_sub">Bachon ke phone yahan hain</p>
     <div class="tabs">
       <button id="t_dev" class="on">Bachay</button>
-      <button id="t_cam">Camera</button>
       <button id="t_set">Settings</button>
       <button id="t_snap">Snapshots</button>
       <button id="t_alert">Alerts</button>
@@ -108,32 +107,6 @@ button:disabled{opacity:.6}
     <div id="p_dev">
       <div id="devices"></div>
       <div id="dev_err" class="err"></div>
-
-    <div id="p_cam" hidden>
-      <div class="card">
-        <h2>Live Camera</h2>
-        <div class="meta">Choose a child to see live camera</div>
-        <select id="cam_device" style="width:100%;padding:12px 16px;border:0;border-radius:18px;background:var(--chat);color:var(--text);font:inherit;margin:12px 0;">
-          <option value="">Select child...</option>
-        </select>
-        <div id="cam_controls" hidden style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
-          <button id="btn_photo">Photo lo</button>
-          <button id="btn_video" onclick="toggleLive()">Live video</button>
-          <button id="btn_mic" onclick="toggleMic()">Awaaz suno</button>
-          <button id="btn_face">Camera: Peeche</button>
-          <button id="btn_stop" onclick="stopCam()">Band karo</button>
-        </div>
-        <div id="cam_video" style="margin-top:12px;background:#000;border-radius:12px;overflow:hidden;display:none;">
-          <video id="video_elem" style="width:100%;height:auto;" autoplay muted playsinline></video>
-        </div>
-        <div id="cam_photo" style="margin-top:12px;">
-          <img id="photo_elem" style="width:100%;border-radius:12px;display:none;">
-        </div>
-        <div id="cam_status" class="meta" style="margin-top:12px;">Offline</div>
-        <div id="cam_err" class="err"></div>
-      </div>
-    </div>
-
     </div>
 
     <div id="p_set" hidden>
@@ -204,8 +177,6 @@ function show(id){ ['setup','login','main'].forEach(s => $(s).hidden = (s !== id
 function init(conf){
   if(!firebase.apps.length){
     firebase.initializeApp({ apiKey: conf.apiKey, projectId: conf.projectId, authDomain: conf.projectId + '.firebaseapp.com' });
-    // Camera Firebase alag project mein (HomeCam)
-    firebase.initializeApp(camConf, 'camera');
   }
   auth = firebase.auth(); db = firebase.firestore();
   auth.onAuthStateChanged(u => { if(u){ show('main'); startMain(); } else { stopMain(); show('login'); } });
@@ -220,9 +191,9 @@ $('l_go').onclick = async () => {
 $('logout').onclick = () => auth.signOut();
 
 /* ---------- tabs ---------- */
-const SUBS = { dev: 'Bachon ke phone yahan hain', cam: 'Live camera dekhen', set: 'Settings apne hisaab se badlo', snap: 'Bache ki flagged chats yahan hain', alert: 'Anjaan number se call/SMS/chat' };
+const SUBS = { dev: 'Bachon ke phone yahan hain', set: 'Settings apne hisaab se badlo', snap: 'Bache ki flagged chats yahan hain', alert: 'Anjaan number se call/SMS/chat' };
 function tab(which){
-  $('p_dev').hidden = which !== 'dev'; $('p_cam').hidden = which !== 'cam'; $('p_set').hidden = which !== 'set'; $('p_snap').hidden = which !== 'snap'; $('p_alert').hidden = which !== 'alert';
+  $('p_dev').hidden = which !== 'dev'; $('p_set').hidden = which !== 'set'; $('p_snap').hidden = which !== 'snap'; $('p_alert').hidden = which !== 'alert';
   $('t_dev').className = which === 'dev' ? 'on' : '';
   $('t_set').className = which === 'set' ? 'on' : '';
   $('t_snap').className = which === 'snap' ? 'on' : '';
@@ -416,6 +387,26 @@ function buildChat(body){
   return chat;
 }
 
+// Photo/voice ~900KB chunks mein "blobs" collection mein save hote hain (Firebase Storage
+// ki zarurat nahi) - yahan unhe jod kar ek chalayi/dikhayi ja sakne wali URL banate hain.
+const mediaCache = {};
+async function loadMediaUrl(m){
+  const key = m.bid;
+  if(mediaCache[key]) return mediaCache[key];
+  const out = new Uint8Array(Number(m.size) || 0);
+  let o = 0;
+  for(let i = 0; i < Number(m.n || 1); i++){
+    const d = await db.collection('blobs').doc(m.bid + '_' + i).get();
+    if(!d.exists) throw new Error('media chunk missing');
+    const chunk = d.data().d.toUint8Array();
+    out.set(chunk, o); o += chunk.length;
+  }
+  const blob = new Blob([out], { type: m.mime || (m.type === 'voice' ? 'audio/ogg' : 'image/jpeg') });
+  const url = URL.createObjectURL(blob);
+  mediaCache[key] = url;
+  return url;
+}
+
 function render(qs){
   const box = $('snaps'); box.textContent = '';
   if(qs.empty){ box.appendChild(mk('div', 'empty', 'Abhi koi snapshot nahi.')); return; }
@@ -433,6 +424,32 @@ function render(qs){
 
     const body = (s.chat || '').split('\n\n').slice(1).join('\n\n');
     card.appendChild(buildChat(body));
+
+    const media = s.media || [];
+    if(media.length){
+      const mediaBox = mk('div', 'media-box');
+      mediaBox.style.marginTop = '10px';
+      mediaBox.style.display = 'flex';
+      mediaBox.style.flexDirection = 'column';
+      mediaBox.style.gap = '8px';
+      card.appendChild(mediaBox);
+      media.slice().sort((a,b) => Number(a.time||0) - Number(b.time||0)).forEach(m => {
+        const holder = mk('div', 'meta', (m.type === 'voice' ? '🎤 Loading voice note…' : '📷 Loading photo…'));
+        mediaBox.appendChild(holder);
+        loadMediaUrl(m).then(objUrl => {
+          holder.textContent = '';
+          if(m.type === 'photo'){
+            const img = document.createElement('img');
+            img.src = objUrl; img.style.maxWidth = '220px'; img.style.borderRadius = '12px'; img.style.display = 'block';
+            holder.appendChild(img);
+          } else if(m.type === 'voice'){
+            const audio = document.createElement('audio');
+            audio.controls = true; audio.src = objUrl; audio.style.width = '100%';
+            holder.appendChild(audio);
+          }
+        }).catch(() => { holder.textContent = (m.type === 'voice' ? '🎤 Voice note' : '📷 Photo') + ' (load failed)'; });
+      });
+    }
 
     const act = mk('div', 'actions');
     if(s.pkg){
@@ -512,8 +529,6 @@ function stopMain(){
 // ChildGuard monitoring Firebase
 const conf = { projectId: "childguard-36e56", apiKey: "AIzaSyBRq7Co9B1fpWOXS-nq9jp-bak34ke9R-w" };
 
-// HomeCam camera Firebase (separate)
-const camConf = { projectId: "cctv-35395", apiKey: "AIzaSyCpGIpxbReosnWh8oBV6wwXeZzd0kdHq04", databaseURL: "https://cctv-35395-default-rtdb.firebaseio.com" };
 if(conf && conf.apiKey && conf.projectId){ try { init(conf); } catch(e){ show('setup'); $('s_err').textContent = e.message; } }
 else show('setup');
 </script>
