@@ -46,6 +46,7 @@ button:disabled{opacity:.6}
 .timer .step{width:36px;height:36px;padding:0;border-radius:50%;font-size:20px;line-height:1;background:rgba(127,127,127,.22);color:inherit}
 .timer .unit{font-size:13px;opacity:.7;margin-top:2px}
 .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+    .bulk-toolbar{display:flex;gap:8px;margin-bottom:12px}
 .actions.full button:first-child{flex:1}
 .err{color:var(--danger);font-size:13px;margin-top:8px}
 .ok{color:var(--ok);font-size:14px;margin-top:10px;padding:0 6px}
@@ -332,6 +333,17 @@ function renderDevices(qs){
       card.appendChild(btn);
     }
 
+    const devActions = mk('div', 'actions');
+    devActions.style.marginTop = '12px';
+    const delDev = mk('button', 'bad sm', '🗑️ Device delete karo');
+    delDev.onclick = async (ev) => {
+      ev.stopPropagation();
+      if(!confirm(name + ' ko devices list se hata dena hai?\n(Sirf list se hatega, phone se app nahi hategi)')) return;
+      try { await db.collection('devices').doc(doc.id).delete(); } catch(e){ alert(e.message); }
+    };
+    devActions.appendChild(delDev);
+    card.appendChild(devActions);
+
     card.onclick = () => openDevice(doc.id, name);
     box.appendChild(card);
   });
@@ -407,9 +419,42 @@ async function loadMediaUrl(m){
   return url;
 }
 
+async function deleteSnapshotDoc(doc){
+  const s = doc.data();
+  const batch = db.batch();
+  batch.delete(doc.ref);
+  (s.media || []).forEach(m => {
+    for(let i = 0; i < Number(m.n || 1); i++)
+      batch.delete(db.collection('blobs').doc(m.bid + '_' + i));
+  });
+  await batch.commit();
+}
+
+async function deleteAllSnapshots(){
+  if(!confirm('Saare snapshots delete karne hain?')) return;
+  let q = db.collection('snapshots').orderBy('time','desc').limit(100);
+  if(activeDevice) q = db.collection('snapshots').where('deviceId','==',activeDevice.id).orderBy('time','desc').limit(100);
+  const snap = await q.get();
+  if(snap.empty){ alert('Koi snapshot nahi.'); return; }
+  const batch = db.batch();
+  snap.forEach(doc => {
+    batch.delete(doc.ref);
+    (doc.data().media || []).forEach(m => {
+      for(let i = 0; i < Number(m.n || 1); i++)
+        batch.delete(db.collection('blobs').doc(m.bid + '_' + i));
+    });
+  });
+  await batch.commit();
+}
+
 function render(qs){
   const box = $('snaps'); box.textContent = '';
   if(qs.empty){ box.appendChild(mk('div', 'empty', 'Abhi koi snapshot nahi.')); return; }
+  const toolbar = mk('div', 'bulk-toolbar');
+  const delAllBtn = mk('button', 'bad sm', '🗑️ Delete All');
+  delAllBtn.onclick = () => deleteAllSnapshots().catch(e => alert(e.message));
+  toolbar.appendChild(delAllBtn);
+  box.appendChild(toolbar);
   qs.forEach(doc => {
     const s = doc.data(); const card = mk('div', 'card snap');
     const head = mk('div', 'shead');
@@ -461,7 +506,7 @@ function render(qs){
       act.appendChild(b);
     }
     const del = mk('button', 'alt sm', 'Delete');
-    del.onclick = async () => { if(confirm('Ye snapshot delete karna hai?')) { try { await doc.ref.delete(); } catch(e){ alert(e.message); } } };
+    del.onclick = async () => { if(confirm('Ye snapshot delete karna hai?')) { try { await deleteSnapshotDoc(doc); } catch(e){ alert(e.message); } } };
     act.appendChild(del);
     card.appendChild(act);
     box.appendChild(card);
@@ -471,9 +516,23 @@ function render(qs){
 /* ---------- alerts (unknown call/sms/whatsapp) ---------- */
 const ALERT_ICON = { call: '📞', sms: '💬', whatsapp: '🟢' };
 const ALERT_LABEL = { call: 'Unknown call', sms: 'Unknown SMS', whatsapp: 'Unknown WhatsApp' };
+async function deleteAllAlerts(){
+  if(!confirm('Saare alerts delete karne hain?')) return;
+  const snap = await db.collection('alerts').orderBy('time','desc').limit(100).get();
+  if(snap.empty){ alert('Koi alert nahi.'); return; }
+  const batch = db.batch();
+  snap.forEach(doc => batch.delete(doc.ref));
+  await batch.commit();
+}
+
 function renderAlerts(qs){
   const box = $('alerts'); box.textContent = '';
   if(qs.empty){ box.appendChild(mk('div', 'empty', 'Abhi koi alert nahi.')); return; }
+  const toolbar = mk('div', 'bulk-toolbar');
+  const delAllBtn = mk('button', 'bad sm', '🗑️ Delete All');
+  delAllBtn.onclick = () => deleteAllAlerts().catch(e => alert(e.message));
+  toolbar.appendChild(delAllBtn);
+  box.appendChild(toolbar);
   qs.forEach(doc => {
     const a = doc.data(); const card = mk('div', 'card');
     const head = mk('div', 'shead');
